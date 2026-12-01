@@ -760,7 +760,7 @@ if(MODE==='tecnico'){
  async function enviar(){
   const c=cfg();
   if(!c.token){nProg('Falta la clave de acceso: pídesela a la oficina y pégala arriba.');return}
-  if(!String(d.ref_instalacion||'').trim()){nProg('Rellena primero el «Nº de instalación».');return}
+  if(!String(d.inst_direccion||'').trim()){nProg('Rellena primero la dirección de la instalación (bloque 1).');return}
   if(!store.get('mi_tecnico','')){nProg('Escribe tu nombre arriba.');return}
   if(!String(d.observaciones||'').trim()&&!enviar._sinObs){
    const dl=$('#dlgObs');
@@ -769,7 +769,8 @@ if(MODE==='tecnico'){
    dl.showModal();return}
   const btn=$('#ghSend');btn.disabled=true;
   try{
-   if(!d._gh)d._gh=`expedientes/${new Date().toISOString().slice(0,10)} ${safeName(d.ref_instalacion)}${d.rae?' - RAE '+safeName(d.rae):''}`;
+   const nombreCarpeta=safeName([d.inst_direccion,d.inst_numero].filter(Boolean).join(' ')+(d.rae?' - RAE '+d.rae:''));
+   if(!d._gh||d._ghNombre!==nombreCarpeta){d._gh='expedientes/'+nombreCarpeta;d._ghNombre=nombreCarpeta}
    store.set('mi_borrador',d);
    const files=empaquetar();
    let paso='repo';
