@@ -119,7 +119,7 @@ dialog li{display:flex;gap:8px;align-items:center;border-top:1px solid var(--lin
 dialog li span{flex:1;font-size:14px}
 dialog li span small{display:block;color:var(--mute);font-size:12px}
 .estado{font-size:11px;font-weight:700;padding:2px 7px;border-radius:99px;margin-left:6px;vertical-align:1px}
-.estado.enviado{background:#fde7c4;color:#8a4b00}.estado.generado{background:#d6f0dc;color:#1e6b34}
+.estado.enviado{background:#fde7c4;color:#8a4b00}.estado.borrador{background:#e3e6ea;color:#3c4652}.estado.generado{background:#d6f0dc;color:#1e6b34}
 .bar button.nube{background:#e6f5c8;color:#00463c;border-color:#e6f5c8;font-weight:600}
 @media(prefers-reduced-motion:reduce){.doc .m i{transition:none}}
 </style>
@@ -732,15 +732,17 @@ function mkBtn(t,cls,fn){const b=document.createElement('button');b.type='button
 function mkField(lbl,val,type,onch){const l=document.createElement('label');l.className='f';l.style.marginTop='8px';l.textContent=lbl;const i=document.createElement('input');i.type=type||'text';i.value=val||'';i.onchange=()=>onch(i.value.trim());l.append(i);return l}
 
 /* Contenido de un expediente: expediente.json + adjuntos/ + fotos/ */
-function empaquetar(){
+function archivosExpediente(){
  const files=[],adj={},ph={};
  for(const g in ADJ){adj[g]=[];ADJ[g].items.forEach((x,i)=>{const f=`adjuntos/${g}/${two(i+1)} - ${safeName(x.name)||'archivo.'+x.type}`;adj[g].push({name:x.name,type:x.type,file:f});files.push([f,x.bytes])})}
  for(const g in PH){ph[g]=[];PH[g].items.forEach((x,i)=>{const base=g==='fotos'?`Foto ${two(i+1)}${x.cap?' - '+safeName(x.cap).slice(0,60):''}`:`Componente ${g.slice(1)} ${COMP_CORTO[+g.slice(1)-1]} - ${two(i+1)}`;
   const f=`fotos/${base}.jpg`;ph[g].push({file:f,cap:x.cap||''});files.push([f,x.bytes])})}
+ return {files,adj,ph}}
+function jsonExpediente(estado,adj,ph){
  const datos={...d};delete datos._auto;
- const meta={formato:'expediente-mi-1',enviado:new Date().toISOString(),tecnico:store.get('mi_tecnico',''),d:datos,auto,adj,ph};
- files.unshift(['expediente.json',new TextEncoder().encode(JSON.stringify(meta,null,1))]);
- return files}
+ const meta={formato:'expediente-mi-1',estado,enviado:new Date().toISOString(),tecnico:store.get('mi_tecnico',''),d:datos,auto,adj,ph};
+ return new TextEncoder().encode(JSON.stringify(meta,null,1))}
+const BORR='BORRADOR - ';
 
 /* Carga un expediente a partir de un mapa ruta→Uint8Array */
 async function cargarExpediente(meta,leer){
@@ -751,62 +753,100 @@ async function cargarExpediente(meta,leer){
  commit();return falt}
 
 if(MODE==='tecnico'){
- /* ===== técnicos: enviar al repositorio privado de GitHub ===== */
+ /* ===== técnicos: enviar / guardar borrador en el repositorio privado de GitHub ===== */
  const cfg=()=>({owner:store.get('gh_owner','TerasAscensores'),repo:store.get('gh_repo','EXPEDIENTES-MODIFICACIONES-IMPORTANTES'),token:store.get('gh_token','')});
  const b64=u8=>{let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s)};
- async function gh(path,opt={}){const c=cfg();
-  const r=await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}${path}`,{...opt,headers:{'Accept':'application/vnd.github+json','Authorization':'Bearer '+c.token,'X-GitHub-Api-Version':'2022-11-28',...(opt.body?{'Content-Type':'application/json'}:{})}});
-  if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}return r.json()}
- async function enviar(){
-  const c=cfg();
-  if(!c.token){nProg('Falta la clave de acceso: pídesela a la oficina y pégala arriba.');return}
-  if(!String(d.inst_direccion||'').trim()){nProg('Rellena primero la dirección de la instalación (bloque 1).');return}
-  if(!store.get('mi_tecnico','')){nProg('Escribe tu nombre arriba.');return}
-  if(!String(d.observaciones||'').trim()&&!enviar._sinObs){
-   const dl=$('#dlgObs');
-   $('#obsEscribir').onclick=()=>{dl.close();$('#dlgN').close();const s=document.querySelector('details.sec[data-sec=obs]');s.open=true;s.scrollIntoView({behavior:'smooth',block:'start'});setTimeout(()=>$('[data-k=observaciones]').focus(),400)};
-   $('#obsEnviar').onclick=()=>{dl.close();enviar._sinObs=true;enviar().finally(()=>{enviar._sinObs=false})};
-   dl.showModal();return}
-  const btn=$('#ghSend');btn.disabled=true;
-  try{
-   const nombreCarpeta=safeName([d.inst_direccion,d.inst_numero].filter(Boolean).join(' ')+(d.rae?' - RAE '+d.rae:''));
-   if(!d._gh||d._ghNombre!==nombreCarpeta){d._gh='expedientes/'+nombreCarpeta;d._ghNombre=nombreCarpeta}
-   store.set('mi_borrador',d);
-   const files=empaquetar();
-   let paso='repo';
-   const repo=await gh('').catch(e=>{e.paso='repo';throw e});const br=repo.default_branch||'main';
-   if(repo.permissions&&repo.permissions.push===false){const e=new Error('solo lectura');e.status=403;e.paso='escritura';throw e}
-   // repositorio vacío (sin ningún archivo): crear un primer archivo para poder trabajar
-   try{await gh('/git/ref/heads/'+br)}catch(e){if(e.status===404||e.status===409){
-     await gh('/contents/LEEME.md',{method:'PUT',body:JSON.stringify({message:'Inicio del repositorio de expedientes',content:btoa('Expedientes de modificaciones importantes\n')})}).catch(x=>{x.paso='escritura';throw x})}else throw e}
-   const tree=[];let n=0;
-   for(const [p,bytes] of files){nProg(`Subiendo ${++n} de ${files.length}…`);
-    const bl=await gh('/git/blobs',{method:'POST',body:JSON.stringify({content:b64(bytes),encoding:'base64'})}).catch(e=>{e.paso='escritura';throw e});
-    tree.push({path:d._gh+'/'+p,mode:'100644',type:'blob',sha:bl.sha})}
-   for(let intento=0;intento<3;intento++){
-    const ref=await gh('/git/ref/heads/'+br);const head=await gh('/git/commits/'+ref.object.sha);
-    const t=await gh('/git/trees',{method:'POST',body:JSON.stringify({base_tree:head.tree.sha,tree})});
-    const cm=await gh('/git/commits',{method:'POST',body:JSON.stringify({message:`Expediente ${d.ref_instalacion}${d.rae?' RAE '+d.rae:''} — ${store.get('mi_tecnico','')}`,tree:t.sha,parents:[ref.object.sha]})});
-    try{await gh('/git/refs/heads/'+br,{method:'PATCH',body:JSON.stringify({sha:cm.sha})});break}catch(e){if(intento===2||(e.status!==422&&e.status!==409))throw e}}
-   nProg('Enviado a la oficina: '+d._gh.replace('expedientes/','')+'. Si corriges algo, vuelve a enviarlo y se actualiza.');
-   $('#msg').textContent='Expediente enviado a la oficina.';
-  }catch(e){const c=cfg();nProg(
+ const encP=p=>p.split('/').map(encodeURIComponent).join('/');
+ async function ghRaw(path,opt={},raw){const c=cfg();
+  const r=await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}${path}`,{cache:'no-store',...opt,headers:{'Accept':raw?'application/vnd.github.raw+json':'application/vnd.github+json','Authorization':'Bearer '+c.token,'X-GitHub-Api-Version':'2022-11-28',...(opt.body?{'Content-Type':'application/json'}:{})}});
+  if(!r.ok){const e=new Error('HTTP '+r.status);e.status=r.status;throw e}return r}
+ const gh=async(path,opt)=>(await ghRaw(path,opt)).json();
+ function errTxt(e,accion){const c=cfg();return(
    e.status===401?'La clave no es válida o ha caducado (GitHub dice 401). Comprueba que la has pegado completa, sin espacios, o crea una nueva.':
    e.paso==='repo'&&(e.status===404||e.status===403)?`GitHub no deja ver el repositorio «${c.owner}/${c.repo}» con esta clave (${e.status}). Revisa en la clave: «Repository access» → «Only select repositories» con ese repositorio marcado. Y que el nombre en «Repositorio» (abajo) sea exacto.`:
    e.paso==='escritura'?`La clave puede ver el repositorio pero no escribir en él (${e.status||''}). En la clave, «Permissions» → «Contents» tiene que estar en «Read and write».`:
    e.status===422?'GitHub ha rechazado algún archivo (puede ser demasiado grande, máximo 50 MB).':
-   'No se pudo enviar ('+(e.status?'GitHub '+e.status:e.message||'sin conexión')+'). Comprueba la conexión e inténtalo de nuevo.')}
-  finally{btn.disabled=false}}
+   `No se pudo ${accion} (`+(e.status?'GitHub '+e.status:e.message||'sin conexión')+'). Comprueba la conexión e inténtalo de nuevo.')}
+ const botones=on=>$$('#nBtns button').forEach(b=>{if(b.dataset.k!=='cerrar')b.disabled=!on});
+
+ async function subir(estado){
+  const c=cfg();
+  if(!c.token){nProg('Falta la clave de acceso: pídesela a la oficina y pégala arriba.');return}
+  if(!store.get('mi_tecnico','')){nProg('Escribe tu nombre arriba.');return}
+  const final=estado==='enviado';
+  if(final&&!String(d.inst_direccion||'').trim()){nProg('Rellena primero la dirección de la instalación (bloque 1).');return}
+  if(final&&!String(d.observaciones||'').trim()&&!subir._sinObs){
+   const dl=$('#dlgObs');
+   $('#obsEscribir').onclick=()=>{dl.close();$('#dlgN').close();const s=document.querySelector('details.sec[data-sec=obs]');s.open=true;s.scrollIntoView({behavior:'smooth',block:'start'});setTimeout(()=>$('[data-k=observaciones]').focus(),400)};
+   $('#obsEnviar').onclick=()=>{dl.close();subir._sinObs=true;subir('enviado').finally(()=>{subir._sinObs=false})};
+   dl.showModal();return}
+  botones(false);
+  try{
+   const dir0=[d.inst_direccion,d.inst_numero].filter(Boolean).join(' ')+(d.rae?' - RAE '+d.rae:'');
+   const nombre=safeName(dir0)||safeName(d.ref_instalacion)||safeName(store.get('mi_tecnico','')+' '+new Date().toLocaleString('es-ES').replace(/[\/:]/g,'-'));
+   const dir='expedientes/'+(final?'':BORR)+nombre;
+   const {files,adj,ph}=archivosExpediente();
+   const nuevas=[dir+'/expediente.json',...files.map(([p])=>dir+'/'+p)];
+   const viejas=(d._ghFiles||[]).filter(p=>!nuevas.includes(p));
+   d._gh=dir;d._ghFiles=nuevas;
+   const todos=[['expediente.json',jsonExpediente(estado,adj,ph)],...files];
+   store.set('mi_borrador',d);
+   const repo=await gh('').catch(e=>{e.paso='repo';throw e});const br=repo.default_branch||'main';
+   if(repo.permissions&&repo.permissions.push===false){const e=new Error('solo lectura');e.status=403;e.paso='escritura';throw e}
+   try{await gh('/git/ref/heads/'+br)}catch(e){if(e.status===404||e.status===409){
+     await gh('/contents/LEEME.md',{method:'PUT',body:JSON.stringify({message:'Inicio del repositorio de expedientes',content:btoa('Expedientes de modificaciones importantes\n')})}).catch(x=>{x.paso='escritura';throw x})}else throw e}
+   const tree=[];let n=0;
+   for(const [p,bytes] of todos){nProg(`Subiendo ${++n} de ${todos.length}…`);
+    const bl=await gh('/git/blobs',{method:'POST',body:JSON.stringify({content:b64(bytes),encoding:'base64'})}).catch(e=>{e.paso='escritura';throw e});
+    tree.push({path:dir+'/'+p,mode:'100644',type:'blob',sha:bl.sha})}
+   for(let intento=0;intento<3;intento++){
+    const ref=await gh('/git/ref/heads/'+br);const head=await gh('/git/commits/'+ref.object.sha);
+    // quitar archivos que ya no forman parte (fotos borradas, carpeta del borrador al enviar…) si existen
+    const del=[];if(viejas.length){const full=await gh('/git/trees/'+head.tree.sha+'?recursive=1');const ex=new Set(full.tree.map(x=>x.path));viejas.forEach(p=>{if(ex.has(p))del.push({path:p,mode:'100644',type:'blob',sha:null})})}
+    const t=await gh('/git/trees',{method:'POST',body:JSON.stringify({base_tree:head.tree.sha,tree:[...tree,...del]})});
+    const cm=await gh('/git/commits',{method:'POST',body:JSON.stringify({message:`${final?'Expediente':'Borrador'} ${nombre} — ${store.get('mi_tecnico','')}`,tree:t.sha,parents:[ref.object.sha]})});
+    try{await gh('/git/refs/heads/'+br,{method:'PATCH',body:JSON.stringify({sha:cm.sha})});break}catch(e){if(intento===2||(e.status!==422&&e.status!==409))throw e}}
+   store.set('mi_borrador',d);
+   if(final){nProg('Enviado a la oficina: '+nombre+'. Si corriges algo, vuelve a enviarlo y se actualiza.');$('#msg').textContent='Expediente enviado a la oficina.'}
+   else{nProg('Borrador guardado en la nube: '+nombre+'. Puedes cerrar la página; para seguir, pulsa «Continuar un borrador», también desde otro móvil.');$('#msg').textContent='Borrador guardado en la nube.'}
+  }catch(e){nProg(errTxt(e,final?'enviar':'guardar el borrador'))}
+  finally{botones(true)}}
+
+ async function listarBorradores(){
+  const c=cfg();if(!c.token){nProg('Falta la clave de acceso: pégala arriba.');return}
+  const ul=$('#nLst');ul.textContent='';nProg('Buscando borradores…');
+  let ents=[];
+  try{ents=(await gh('/contents/expedientes')).filter(x=>x.type==='dir'&&x.name.startsWith(BORR))}
+  catch(e){if(e.status===404){ents=[]}else{nProg(errTxt(Object.assign(e,{paso:e.status===404||e.status===403?'repo':''}),'buscar los borradores'));return}}
+  nProg(ents.length?'Elige el borrador que quieres continuar:':'No hay borradores guardados en la nube.');
+  for(const x of ents){const li=document.createElement('li'),sp=document.createElement('span'),t=document.createElement('b');t.textContent=x.name.slice(BORR.length);
+   const est=document.createElement('span');est.className='estado borrador';est.textContent='Borrador';sp.append(t,est);
+   li.append(sp,mkBtn('Continuar','',()=>abrirBorrador(x.path)));ul.append(li)}}
+ async function abrirBorrador(path){
+  nProg('Descargando el borrador…');botones(false);
+  try{const meta=await (await ghRaw('/contents/'+encP(path+'/expediente.json'),{},true)).json();
+   let n=0;const tot=Object.values(meta.adj||{}).flat().length+Object.values(meta.ph||{}).flat().length;
+   const falt=await cargarExpediente(meta,async f=>{nProg(`Descargando archivos ${++n} de ${tot}…`);try{return new Uint8Array(await (await ghRaw('/contents/'+encP(path+'/'+f),{},true)).arrayBuffer())}catch(e){return null}});
+   store.set('mi_borrador',d);$('#dlgN').close();
+   $('#msg').textContent='Borrador recuperado'+(meta.tecnico?' (guardado por '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Cuando lo termines, pulsa «Enviar a la oficina».'}
+  catch(e){nProg(errTxt(e,'abrir el borrador'))}
+  finally{botones(true)}}
+
  function abrirEnvio(){const c=cfg();$('#nTit').textContent='Enviar a la oficina';
-  nInfo('El expediente (datos, adjuntos y fotos) se guarda en el repositorio de la empresa. La oficina lo revisa y genera el documento.');
+  nInfo('«Enviar a la oficina» cuando el expediente esté terminado. Si tienes que dejarlo a medias, «Guardar borrador en la nube» lo guarda todo (datos, adjuntos y fotos) para seguir después, también desde otro móvil.');
   const box=$('#nCfg');box.textContent='';
   box.append(mkField('Tu nombre',store.get('mi_tecnico',''),'text',v=>store.set('mi_tecnico',v)),
    mkField('Clave de acceso (te la da la oficina; se pega una sola vez)',c.token,'password',v=>store.set('gh_token',v.replace(/\s+/g,''))));
   const adv=document.createElement('details');adv.style.marginTop='8px';const sm=document.createElement('summary');sm.textContent='Repositorio';sm.className='note';
   adv.append(sm,mkField('Propietario',c.owner,'text',v=>store.set('gh_owner',v||'TerasAscensores')),mkField('Repositorio',c.repo,'text',v=>store.set('gh_repo',v||'EXPEDIENTES-MODIFICACIONES-IMPORTANTES')));box.append(adv);
-  const bt=$('#nBtns');bt.textContent='';const s=mkBtn('Enviar este expediente','pri',enviar);s.id='ghSend';bt.append(s,mkBtn('Cerrar','',()=>$('#dlgN').close()));
+  const bt=$('#nBtns');bt.textContent='';
+  const s=mkBtn('Enviar a la oficina','pri',()=>subir('enviado'));s.id='ghSend';
+  const b=mkBtn('Guardar borrador en la nube','',()=>subir('borrador'));b.id='ghDraft';
+  const l=mkBtn('Continuar un borrador','',listarBorradores);l.id='ghList';
+  const x=mkBtn('Cerrar','',()=>$('#dlgN').close());x.dataset.k='cerrar';
+  bt.append(s,b,l,x);
   $('#nLst').textContent='';nProg('');$('#dlgN').showModal()}
- $('#bNube').textContent='Enviar a la oficina';
+ $('#bNube').textContent='Enviar / borradores';
  $('#bNube').addEventListener('click',abrirEnvio);
  $('#pdf').textContent='Enviar a la oficina';
  $('#pdf').addEventListener('click',abrirEnvio);
@@ -818,18 +858,19 @@ if(MODE==='tecnico'){
  async function listarLocal(){
   const ul=$('#nLst');ul.textContent='';
   const base=join(repoDir(),'expedientes');let ents=[];
-  try{ents=(await desk.fs.readdir(base)).filter(e=>e.isDirectory).map(e=>e.name).sort().reverse()}
+  try{ents=(await desk.fs.readdir(base)).filter(e=>e.isDirectory).map(e=>e.name).sort((a,b)=>(a.startsWith(BORR)-b.startsWith(BORR))||a.localeCompare(b,'es'))}
   catch(e){const m=e.message||'';
    if(m.startsWith('EPERM')){permisoDisco();return}
    nProg(m.startsWith('ENOENT')?'No encuentro la carpeta '+base+'. Revisa la ruta del repositorio.':'No se pudo leer la carpeta: '+m);return}
   if(!ents.length){const li=document.createElement('li');li.textContent='No hay expedientes en el repositorio.';ul.append(li);return}
   const H=hechos();
   for(const n of ents){const li=document.createElement('li'),sp=document.createElement('span'),t=document.createElement('b');t.textContent=n;
-   const e=document.createElement('span');e.className='estado '+(H[n]?'generado':'enviado');e.textContent=H[n]?'PDF generado':'Pendiente';sp.append(t,e);
+   const esB=n.startsWith(BORR);
+   const e=document.createElement('span');e.className='estado '+(esB?'borrador':H[n]?'generado':'enviado');e.textContent=esB?'Borrador, sin terminar':H[n]?'PDF generado':'Pendiente';sp.append(t,e);
    li.append(sp,mkBtn('Abrir','',async()=>{const dir=join(base,n);
     try{const meta=JSON.parse(await desk.fs.readFile(join(dir,'expediente.json'),'utf8'));
      const falt=await cargarExpediente(meta,async f=>{try{return await desk.fs.readFile(join(dir,...f.split('/')))}catch(e){return null}});
-     d._origen=n;store.set('mi_borrador',d);$('#dlgN').close();$('#msg').textContent='Importado: '+n+(meta.tecnico?' (técnico: '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Revísalo y genera el PDF.'}
+     d._origen=n;store.set('mi_borrador',d);$('#dlgN').close();$('#msg').textContent=(meta.estado==='borrador'?'¡Atención! Es un BORRADOR sin terminar. ':'')+'Importado: '+n+(meta.tecnico?' (técnico: '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Revísalo y genera el PDF.'}
     catch(err){nProg('No se pudo abrir: '+err.message)}}));ul.append(li)}}
  async function permisoDisco(){
   let st='prompt';try{st=await desk.permissions.state('full-access')}catch(e){}
@@ -866,7 +907,7 @@ if(MODE==='tecnico'){
   try{const meta=JSON.parse(await j.text());
    const falt=await cargarExpediente(meta,async p=>{const f=map.get(p);return f?new Uint8Array(await f.arrayBuffer()):null});
    d._origen=root.split('/').filter(Boolean).pop()||'';store.set('mi_borrador',d);$('#dlgN').close();
-   $('#msg').textContent='Importado: '+(d._origen||d.ref_instalacion)+(meta.tecnico?' (técnico: '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Revísalo y genera el PDF.'}
+   $('#msg').textContent=(meta.estado==='borrador'?'¡Atención! Es un BORRADOR sin terminar. ':'')+'Importado: '+(d._origen||d.ref_instalacion)+(meta.tecnico?' (técnico: '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Revísalo y genera el PDF.'}
   catch(err){nProg('No se pudo leer el expediente: '+err.message)}});
  $('#bNube').addEventListener('click',abrirImport);
  window.__marcarGenerado=()=>{if(d._origen){const H=hechos();H[d._origen]=Date.now();store.set('mi_generados',H)}};
