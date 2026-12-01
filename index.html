@@ -290,6 +290,10 @@ dialog li span small{display:block;color:var(--mute);font-size:12px}
  <div class="phbar"><button type="button" class="pri" data-cam="fotos">Hacer foto</button><button type="button" data-gal="fotos">Adjuntar fotos</button><span class="note" id="fotosCnt"></span></div>
  <div class="phgrid big" id="fotosGrid"></div>
 </div></details>
+<details class="sec" data-sec="obs"><summary><span class="n">11</span>Observaciones<span class="st"></span></summary><div class="body">
+ <p class="note">Escribe aquí lo que quieras comentar a la oficina: incidencias, datos pendientes, aclaraciones… No sale en los documentos.</p>
+ <label class="f">Observaciones<textarea data-k="observaciones" rows="6" placeholder="Por ejemplo: falta el certificado del limitador, lo envío mañana."></textarea></label>
+</div></details>
 <input type="file" id="phCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="phGal" accept="image/*" multiple hidden>
 <datalist id="dlMan"><option>Universal</option><option>Selectiva en bajada</option><option>Selectiva en subida y bajada</option><option>Dúplex</option></datalist>
@@ -312,6 +316,9 @@ dialog li span small{display:block;color:var(--mute);font-size:12px}
  <div id="nProg" class="note"></div>
  <ul id="nLst"></ul></dialog>
 <input type="file" id="impDir" webkitdirectory multiple hidden>
+<dialog id="dlgObs"><h3 style="margin:0 0 6px">Sin observaciones</h3>
+ <p style="margin:0 0 14px">No has escrito ninguna observación. ¿Quieres enviar el informe igualmente?</p>
+ <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="pri" id="obsEscribir">Escribir observaciones</button><button type="button" id="obsEnviar">Enviar sin observaciones</button></div></dialog>
 <dialog id="dlg"><h3 style="margin:0 0 4px">Expedientes guardados</h3><p class="note">Se guardan en este navegador.</p><ul id="lst"></ul><button type="button" id="dlgClose">Cerrar</button></dialog>
 
 <script></script>
@@ -426,6 +433,7 @@ function secStatus(){
   if(sec==='mod'){const n=MODS.filter(m=>d['m'+mk(m[1])]).length;done=n>0&&!!String(d.otro_desc||'').trim();txt=n?n+' marcada'+(n>1?'s':'')+(done?'':' · falta la descripción'):'Nada marcado'}
   else if(sec==='pc'){const n=PCL.filter(([k])=>d['pc_'+k]).length;done=true;txt=n+' de '+PCL.length+' marcados'}
   else if(sec==='conf'){const n=ADJ.conf.items.length;done=n>0;txt=n?cnt('conf'):'Sin adjuntar'}
+  else if(sec==='obs'){const t=String(d.observaciones||'').trim();done=!!t;txt=t?'Escritas':'Sin observaciones'}
   else if(sec==='fotos'){const n=PH?PH.fotos.items.length:0;done=n>0;txt=n?n+' de 5 fotos':'Sin fotos'}
   else if(sec==='anx'){const n=ANXG.reduce((t,k)=>t+ADJ[k].items.length,0);done=n>0;txt=n?n+' archivo'+(n>1?'s':''):'Sin adjuntar'}
   else if(sec==='comp'){const need=COMPS.map((c,i)=>i).filter(i=>c_af(i,H));const falta=need.filter(i=>!String(d[`c${i+1}_cert`]||'').trim());
@@ -677,7 +685,9 @@ if(MODE!=='tecnico')$('#pdf').addEventListener('click',async()=>{$('#msg').textC
   else await save(pdfName(),r.bytes);
   try{window.__marcarGenerado&&window.__marcarGenerado()}catch(e){}
   if(r.fallos.length)$('#msg').textContent+=' · No se pudieron incluir: '+r.fallos.join(', ')}
- catch(e){$('#msg').textContent=(e.message||'').startsWith('EPERM')?'La app no tiene permiso para escribir en el disco. Ábrela de nuevo y pulsa «Permitir» cuando lo pida.':'Error al generar o guardar: '+e.message}});
+ catch(e){if((e.message||'').startsWith('EPERM')){$('#msg').textContent='La app no tiene permiso para escribir en el disco. ';
+  const bb=document.createElement('button');bb.type='button';bb.textContent='Dar permiso';bb.onclick=async()=>{try{const s=await desk.permissions.state('full-access');if(s==='denied')await desk.permissions.manage();else await desk.permissions.request(['full-access']);$('#msg').textContent='Listo: vuelve a pulsar «Generar PDF del expediente».'}catch(err){$('#msg').textContent='No se pudo pedir el permiso: '+err.message}};$('#msg').append(bb)}
+ else $('#msg').textContent='Error al generar o guardar: '+e.message}});
 
 // ---------- redacción automática ----------
 $('#bRedactar').addEventListener('click',()=>{const H=d.tipo==='hidraulico';
@@ -752,6 +762,11 @@ if(MODE==='tecnico'){
   if(!c.token){nProg('Falta la clave de acceso: pídesela a la oficina y pégala arriba.');return}
   if(!String(d.ref_instalacion||'').trim()){nProg('Rellena primero el «Nº de instalación».');return}
   if(!store.get('mi_tecnico','')){nProg('Escribe tu nombre arriba.');return}
+  if(!String(d.observaciones||'').trim()&&!enviar._sinObs){
+   const dl=$('#dlgObs');
+   $('#obsEscribir').onclick=()=>{dl.close();$('#dlgN').close();const s=document.querySelector('details.sec[data-sec=obs]');s.open=true;s.scrollIntoView({behavior:'smooth',block:'start'});setTimeout(()=>$('[data-k=observaciones]').focus(),400)};
+   $('#obsEnviar').onclick=()=>{dl.close();enviar._sinObs=true;enviar().finally(()=>{enviar._sinObs=false})};
+   dl.showModal();return}
   const btn=$('#ghSend');btn.disabled=true;
   try{
    if(!d._gh)d._gh=`expedientes/${new Date().toISOString().slice(0,10)} ${safeName(d.ref_instalacion)}${d.rae?' - RAE '+safeName(d.rae):''}`;
@@ -796,14 +811,16 @@ if(MODE==='tecnico'){
  $('#pdf').addEventListener('click',abrirEnvio);
 }else{
  /* ===== oficina: importar desde la copia local del repositorio ===== */
- const REPO_DEF='C:\\Users\\Dani\\Desktop\\MODIFICACION IMPORTANTE\\REPOSITORIO\\EXPEDIENTES-MODIFICACIONES-IMPORTANTES';
+ const REPO_DEF='C:\\Users\\Dani\\Desktop\\MODIFICACION IMPORTANTE\\EXPEDIENTES-MODIFICACIONES-IMPORTANTES';
  const repoDir=()=>store.get('mi_repo',REPO_DEF);
  const hechos=()=>store.get('mi_generados',{});
  async function listarLocal(){
   const ul=$('#nLst');ul.textContent='';
   const base=join(repoDir(),'expedientes');let ents=[];
   try{ents=(await desk.fs.readdir(base)).filter(e=>e.isDirectory).map(e=>e.name).sort().reverse()}
-  catch(e){nProg((e.message||'').startsWith('ENOENT')?'No encuentro la carpeta '+base+'. Revisa la ruta del repositorio.':'No se pudo leer la carpeta: '+e.message);return}
+  catch(e){const m=e.message||'';
+   if(m.startsWith('EPERM')){permisoDisco();return}
+   nProg(m.startsWith('ENOENT')?'No encuentro la carpeta '+base+'. Revisa la ruta del repositorio.':'No se pudo leer la carpeta: '+m);return}
   if(!ents.length){const li=document.createElement('li');li.textContent='No hay expedientes en el repositorio.';ul.append(li);return}
   const H=hechos();
   for(const n of ents){const li=document.createElement('li'),sp=document.createElement('span'),t=document.createElement('b');t.textContent=n;
@@ -813,6 +830,17 @@ if(MODE==='tecnico'){
      const falt=await cargarExpediente(meta,async f=>{try{return await desk.fs.readFile(join(dir,...f.split('/')))}catch(e){return null}});
      d._origen=n;store.set('mi_borrador',d);$('#dlgN').close();$('#msg').textContent='Importado: '+n+(meta.tecnico?' (técnico: '+meta.tecnico+')':'')+(falt?` · faltan ${falt} archivo(s)`:'')+'. Revísalo y genera el PDF.'}
     catch(err){nProg('No se pudo abrir: '+err.message)}}));ul.append(li)}}
+ async function permisoDisco(){
+  let st='prompt';try{st=await desk.permissions.state('full-access')}catch(e){}
+  const ul=$('#nLst');ul.textContent='';
+  if(st==='unavailable'){nProg('Windows/Claude no permite a esta app acceder al disco en este momento. Cierra la app y vuelve a abrirla; si sigue igual, usa «Elegir carpeta de un expediente».');return}
+  nProg(st==='denied'?'El acceso al disco está denegado. Pulsa el botón y actívalo en la ventana de permisos.':'La app necesita tu permiso para leer el repositorio y guardar los PDF en tu carpeta.');
+  const li=document.createElement('li');
+  li.append(mkBtn(st==='denied'?'Abrir permisos de la app':'Dar permiso de acceso al disco','pri',async()=>{
+   try{if(st==='denied')await desk.permissions.manage();else await desk.permissions.request(['full-access'])}catch(e){nProg('No se pudo pedir el permiso: '+e.message);return}
+   const s2=await desk.permissions.state('full-access').catch(()=>'');
+   if(s2==='granted'){nProg('Permiso concedido.');listarLocal()}else permisoDisco()}));
+  ul.append(li)}
  async function gitPull(){nProg('Actualizando el repositorio…');
   try{const r=await desk.childProcess.exec(`git -C "${repoDir()}" pull`,{timeout:120000});
    nProg(r.code===0?'Repositorio actualizado.':'git no pudo actualizar: '+(r.stderr||r.stdout).slice(0,200))}
